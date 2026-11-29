@@ -1458,7 +1458,11 @@ document.querySelectorAll('[data-trophy]').forEach((b) => {
    tray. 3 rounds done: page complete. Tap a card to select it, then tap a
    plate, as a tap-to-serve fallback. ---- */
 function startServe(page) {
-  const root = page.querySelector('[data-serve-page]');
+  /* The serve page IS the [data-serve-page] element (the <section> itself),
+     so check the page first: querySelector only finds descendants, and the
+     old lookup always returned null, so serveRound never ran -- no bubble,
+     no round, no card filtering. */
+  const root = (page.matches && page.matches('[data-serve-page]')) ? page : page.querySelector('[data-serve-page]');
   if (!root) return;
   if (!root.dataset.started) {
     root.dataset.started = '1';
@@ -1578,12 +1582,25 @@ document.querySelectorAll('[data-serve-page]').forEach((root) => {
       if (e.type === 'pointercancel') { returnCard(card); return; }
       if (wasDrag) {
         window.__blockDragEnd = Date.now();
+        /* Drop on the CARD's centre, not the pointer. The child aligns the
+           card to the plate; the pointer sits offset from the card centre
+           by the grab point (often ~48px), which puts it outside the
+           66px-tall plate, so a pointer-position test never registers.
+           Accept the pointer position too (covers pointer-centred drags). */
         let over = null;
+        const cr = card.getBoundingClientRect();
+        const cx = cr.left + cr.width / 2, cy = cr.top + cr.height / 2;
         root.querySelectorAll('.serve-plate').forEach((pl) => {
           const zr = pl.getBoundingClientRect();
-          if (e.clientX >= zr.left && e.clientX <= zr.right &&
-              e.clientY >= zr.top && e.clientY <= zr.bottom) over = pl;
+          if (cx >= zr.left && cx <= zr.right && cy >= zr.top && cy <= zr.bottom) over = pl;
         });
+        if (!over) {
+          root.querySelectorAll('.serve-plate').forEach((pl) => {
+            const zr = pl.getBoundingClientRect();
+            if (e.clientX >= zr.left && e.clientX <= zr.right &&
+                e.clientY >= zr.top && e.clientY <= zr.bottom) over = pl;
+          });
+        }
         if (over) tryServe(card, over);
         else returnCard(card);
         return;
@@ -1602,7 +1619,11 @@ document.querySelectorAll('[data-serve-page]').forEach((root) => {
     }
     card.addEventListener('pointerdown', (e) => {
       if (card.classList.contains('placed') || drag || dragCard) return;
-      e.preventDefault();
+      /* No preventDefault() and no setPointerCapture(): both change how a
+         real browser retargets/suppresses the following pointerup/click,
+         which broke the drop and the tap in the live check. The window-level
+         move/up listeners already follow the pointer (mouse and touch); the
+         card has touch-action:none (CSS) so a touch drag does not scroll. */
       const r = card.getBoundingClientRect();
       drag = { x0: e.clientX, y0: e.clientY, left: r.left, top: r.top, moved: false };
       dragCard = card;
@@ -1612,16 +1633,18 @@ document.querySelectorAll('[data-serve-page]').forEach((root) => {
       card.style.width = r.width + 'px';
       card.style.margin = '0';
       card.classList.add('dragging');
-      try { card.setPointerCapture(e.pointerId); } catch (err) {}
-      /* Window-level move/up: the card keeps following the pointer even if
-         capture fails or the pointer leaves the card (mouse and touch). */
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
       window.addEventListener('pointercancel', onUp);
     });
   });
+  /* Plates serve on pointerdown, not click: a click can be suppressed when
+     the previous tap called preventDefault/setPointerCapture, and pointerdown
+     is the most reliable tap signal. Tapping a plate with no card held
+     replays the current request. */
   root.querySelectorAll('.serve-plate').forEach((plate) => {
-    plate.addEventListener('click', () => {
+    plate.addEventListener('pointerdown', (e) => {
+      if (dragCard) return;
       const round = curRound();
       if (plate.dataset.who === round.who) {
         if (held) { const c = held; held = null; tryServe(c, plate); }
